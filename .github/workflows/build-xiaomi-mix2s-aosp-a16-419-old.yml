@@ -181,7 +181,82 @@ jobs:
           else
             echo "rtl8188eus: Makefile not found, skip warning suppression"
           fi
+          
+      - name: 🛠️ Fix SUSFS/KernelSU priority filter declarations
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/device_kernel"
 
+          echo "[*] Fixing SUSFS/KernelSU priority filter declarations..."
+
+          SUSFS_H=""
+          SUSFS_INC=""
+          if [ -f include/linux/susfs.h ]; then
+            SUSFS_H="include/linux/susfs.h"
+            SUSFS_INC="<linux/susfs.h>"
+          elif [ -f fs/susfs.h ]; then
+            SUSFS_H="fs/susfs.h"
+            SUSFS_INC="../../../fs/susfs.h"
+          fi
+
+          if [ -n "$SUSFS_H" ]; then
+            if ! grep -q 'susfs_parse_priority_app_strings' "$SUSFS_H"; then
+              printf '%s\n' '' '/* Compatibility declarations for newer KernelSU throne_tracker.c */' 'void susfs_parse_priority_app_strings(void);' 'void susfs_parse_sus_path_app_strings(void);' >> "$SUSFS_H"
+              echo "[*] Added declarations to $SUSFS_H"
+            else
+              echo "[*] Declarations already present in $SUSFS_H"
+            fi
+          else
+            echo "[!] susfs.h not found"
+          fi
+
+          SUSFS_C=""
+          for p in fs/susfs.c kernel/susfs.c; do
+            if [ -f "$p" ]; then
+              SUSFS_C="$p"
+              break
+            fi
+          done
+
+          if [ -n "$SUSFS_C" ]; then
+            if ! grep -q 'susfs_parse_priority_app_strings' "$SUSFS_C"; then
+              printf '%s\n' '' '/* Compatibility stubs for newer KernelSU throne_tracker.c */' 'void susfs_parse_priority_app_strings(void) { }' 'void susfs_parse_sus_path_app_strings(void) { }' >> "$SUSFS_C"
+              echo "[*] Added stub implementations to $SUSFS_C"
+            else
+              echo "[*] Implementations already present in $SUSFS_C"
+            fi
+          else
+            echo "[!] susfs.c not found"
+          fi
+
+          if [ -n "$SUSFS_INC" ]; then
+            THRONE="drivers/kernelsu/manager/throne_tracker.c"
+            if [ -f "$THRONE" ]; then
+              if ! grep -q 'susfs\.h' "$THRONE"; then
+                sed -i "1i #include ${SUSFS_INC}" "$THRONE"
+                echo "[*] Added #include ${SUSFS_INC} to $THRONE"
+              else
+                echo "[*] $THRONE already includes a susfs header"
+              fi
+            else
+              echo "[!] $THRONE not found, skip include fix"
+            fi
+          fi
+
+          if [ -f drivers/kernelsu/Kconfig ] && ! grep -q 'KSU_SUSFS_PRIORITY_UID_FILTER' drivers/kernelsu/Kconfig; then
+            printf '%s\n' '' 'config KSU_SUSFS_PRIORITY_UID_FILTER' '    bool "KernelSU SUSFS priority UID filter"' '    default n' >> drivers/kernelsu/Kconfig
+            echo "[*] Added KSU_SUSFS_PRIORITY_UID_FILTER to drivers/kernelsu/Kconfig"
+          fi
+
+          DEFCFG="arch/arm64/configs/${DEFCONFIG_NAME:-vendor/sdm845-perf_defconfig}"
+          if [ -f "$DEFCFG" ]; then
+            grep -q '^CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' "$DEFCFG" || echo 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' >> "$DEFCFG"
+            echo "[*] Enabled CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER in $DEFCFG"
+          fi
+
+          echo "[*] SUSFS/KernelSU priority filter fix complete."
+          
       - name: 🚀 Build Process
         uses: ./.github/workflows/build-process
 
