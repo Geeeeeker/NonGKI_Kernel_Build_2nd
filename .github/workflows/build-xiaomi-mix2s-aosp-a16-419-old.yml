@@ -1,4 +1,4 @@
-name: 编译Build Xiaomi Mi MIX 2S (AOSP Based A16) (Kernel 4.19)
+name: Build Xiaomi Mi MIX 2S (AOSP Based A16) (Kernel 4.19)
 
 on:
   workflow_call:
@@ -66,6 +66,8 @@ env:
   REKERNEL_ENABLE: "true" # if u need Re:Kernel.
   DROIDSPACES_ENABLE: "true" # if u need Droidspaces or LXC/Docker.
   NOMOUNT_ENABLE: "true" # if u need NoMount.
+  FGETPRIORITY_ENABLE: "true" #if u need hide getpriority.
+  VPNHIDE_ENABLE: "true" #if u need hide vpn status.
 
   HOOK_METHOD: "syscall" # Manual hook method ->  syscall.
 
@@ -87,6 +89,7 @@ env:
   MERGE_CONFIG_FILES: "vendor/xiaomi/sdm845-common.config,vendor/xiaomi/polaris.config,vendor/xiaomi/docker.config,vendor/xiaomi/gcc.config,vendor/xiaomi/pgsql.config,vendor/xiaomi/usb.config"
 
   FREE_MORE_SPACE: "false" # if u want get more space, enabled it.
+  PREFER_THINLTO: "true" # Prefer ThinLTO over Full LTO when supported (skips non-LTO/unsupported kernels).
 
 jobs:
   build-kernel:
@@ -181,68 +184,13 @@ jobs:
           else
             echo "rtl8188eus: Makefile not found, skip warning suppression"
           fi
-          
-      - name: 🛡️ Guard SUSFS UID filter cases for older patches
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE/device_kernel"
 
-          python3 - <<'PY'
-          import pathlib, re
+      - name: ⛔ Patch Kernel of fgetpriority
+        uses: ./.github/workflows/patch-fgetpriority
 
-          kconfig = pathlib.Path("drivers/kernelsu/Kconfig")
-          if kconfig.exists():
-              text = kconfig.read_text()
-              changed = False
-              for opt in ["KSU_SUSFS_PRIORITY_UID_FILTER", "KSU_SUSFS_SUS_PATH_UID_FILTER"]:
-                  if f"config {opt}" not in text:
-                      text += f'''
-              config {opt}
-                  bool "KernelSU SUSFS {opt}"
-                  depends on KSU_SUSFS
-                   default n
-              '''
-                      changed = True
-              if changed:
-                  kconfig.write_text(text)
-                  print("[*] Patched Kconfig for UID filter options")
+      - name: 🛜 Patch Kernel of VPNHide
+        uses: ./.github/workflows/patch-vpnhide
 
-          dispatch = pathlib.Path("drivers/kernelsu/supercall/dispatch.c")
-          if dispatch.exists():
-              s = dispatch.read_text()
-
-              # 为 SUS_PATH_UID_FILTER 的 case 块加上 #ifdef
-              if "CMD_SUSFS_SET_SUS_PATH_UID_FILTER" in s and "CONFIG_KSU_SUSFS_SUS_PATH_UID_FILTER" not in s:
-                  s = s.replace(
-                      "case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:",
-                      "#ifdef CONFIG_KSU_SUSFS_SUS_PATH_UID_FILTER\ncase CMD_SUSFS_SET_SUS_PATH_UID_FILTER:"
-                  )
-                  # 找到该 case 块的结束（下一个 case 或 default 前）插入 #endif
-                  s = re.sub(
-                      r"(#ifdef CONFIG_KSU_SUSFS_SUS_PATH_UID_FILTER\ncase CMD_SUSFS_SET_SUS_PATH_UID_FILTER:.*?)(\n\s*(?:case |default:|return |break;))",
-                      r"\1\n#endif\2",
-                      s, flags=re.S
-                  )
-
-              # 为 PRIORITY_UID_FILTER 的 case 块加上 #ifdef
-              if "CMD_SUSFS_SET_PRIORITY_UID_FILTER" in s and "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER" not in s:
-                  s = s.replace(
-                      "case CMD_SUSFS_SET_PRIORITY_UID_FILTER:",
-                      "#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\ncase CMD_SUSFS_SET_PRIORITY_UID_FILTER:"
-                  )
-                  s = re.sub(
-                      r"(#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\ncase CMD_SUSFS_SET_PRIORITY_UID_FILTER:.*?)(\n\s*(?:case |default:|return |break;))",
-                      r"\1\n#endif\2",
-                      s, flags=re.S
-                  )
-
-              dispatch.write_text(s)
-              print("[*] Guarded UID filter cases in dispatch.c")
-          PY
-
-          echo "[*] SUSFS UID filter guard complete."
-          
       - name: 🚀 Build Process
         uses: ./.github/workflows/build-process
 
