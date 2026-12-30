@@ -150,7 +150,66 @@ jobs:
 
       - name: 🛡️ Patch Kernel of NoMount
         uses: ./.github/workflows/patch-nomount
+        
+      - name: 🛡️ Patch Kernel of NoMount (4.19, v1.1.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KDIR="$GITHUB_WORKSPACE/device_kernel"
+          NOMOUNT_ZIP="https://github.com/maxsteeel/nomount/archive/refs/tags/v1.1.1.zip"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
 
+          echo "[*] Downloading NoMount v1.1.1..."
+          curl -fsSL "$NOMOUNT_ZIP" -o "$WORK_DIR/nomount.zip"
+          unzip -q "$WORK_DIR/nomount.zip" -d "$WORK_DIR/extracted"
+
+          SRC_DIR="$(find "$WORK_DIR/extracted" -maxdepth 1 -type d -name 'nomount-*' | head -n1)"
+          [ -n "$SRC_DIR" ] || { echo "[!] Extracted directory not found"; exit 1; }
+
+          # 1) 清理之前可能残留的错误目录和规则
+          rm -rf "$KDIR/fs/nomount"
+          sed -i '/obj-\$(CONFIG_NOMOUNT) += nomount\//d' "$KDIR/fs/Makefile" || true
+          sed -i '/source "fs\/nomount\/Kconfig"/d' "$KDIR/fs/Kconfig" || true
+          sed -i '/obj-\$(CONFIG_NOMOUNT) += nomount\.o/d' "$KDIR/fs/Makefile" || true
+
+          # 2) 定位并复制源文件到 fs/ 根目录（v1.1.1 平铺结构）
+          NOM_C="$(find "$SRC_DIR/kernel" -name 'nomount.c' | head -n1)"
+          NOM_H="$(find "$SRC_DIR/kernel" -name 'nomount.h' | head -n1)"
+          [ -n "$NOM_C" ] && [ -n "$NOM_H" ] || { echo "[!] nomount.c/.h not found"; exit 1; }
+          cp -f "$NOM_C" "$KDIR/fs/nomount.c"
+          cp -f "$NOM_H" "$KDIR/fs/nomount.h"
+          echo "[*] Copied nomount.c/.h into fs/"
+
+          # 3) 自动查找 4.19 集成补丁
+          PATCH_FILE="$(find "$SRC_DIR" -type f -name '*4.19*.patch' | head -n1)"
+          if [ -z "$PATCH_FILE" ]; then
+            echo "[!] No 4.19 patch found in v1.1.1. Available patches:"
+            find "$SRC_DIR" -type f -name '*.patch' -o -name '*.diff' || true
+            exit 1
+          fi
+          echo "[*] Applying $PATCH_FILE ..."
+          patch -p1 -d "$KDIR" --forward < "$PATCH_FILE" || true
+
+          # 4) 确保 fs/Makefile 存在 nomount.o 规则
+          if ! grep -q 'nomount\.o' "$KDIR/fs/Makefile"; then
+            echo 'obj-$(CONFIG_NOMOUNT) += nomount.o' >> "$KDIR/fs/Makefile"
+            echo "[*] Manually added obj-$(CONFIG_NOMOUNT) += nomount.o"
+          fi
+
+          # 5) 在当前工作流实际使用的 defconfig 中启用 NOMOUNT
+          DEFCFG="$KDIR/arch/arm64/configs/${DEFCONFIG_NAME:-vendor/sdm845-perf_defconfig}"
+          if [ -f "$DEFCFG" ]; then
+            grep -q '^CONFIG_NOMOUNT=y' "$DEFCFG" || echo 'CONFIG_NOMOUNT=y' >> "$DEFCFG"
+            sed -i 's/^CONFIG_HEADERS_INSTALL=y/# CONFIG_HEADERS_INSTALL is not set/' "$DEFCFG"
+            echo "[*] Updated $DEFCFG"
+          else
+            echo "[!] Defconfig not found: $DEFCFG"
+            exit 1
+          fi
+
+          echo "[*] NoMount 4.19 integration complete."
+          
       - name: 🧩 Apply user kernel modifications
         run: |
           set -euo pipefail
